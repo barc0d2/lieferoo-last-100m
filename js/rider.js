@@ -1,4 +1,4 @@
-/* Rider screens (Korean): order list → order detail → mark as delivered. */
+/* Rider screens (Korean): order list → 04 accept → 05 delivering (confirm, mark as delivered). */
 (function () {
   'use strict';
 
@@ -19,21 +19,14 @@
     toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2800);
   }
 
-  /* Orders placed on the customer screen come first, then the sample orders. Local "delivered" marks win. */
+  /* Orders placed on the customer screen come first, then the sample orders. */
   function allOrders() {
-    var delivered = LF.deliveredMap();
-    var web = LF.savedOrders();
     var seen = {};
     var list = [];
-    web.concat(state.data.orders).forEach(function (o) {
+    LF.savedOrders().concat(state.data.orders).forEach(function (o) {
       if (!o || !o.order_id || !o.delivery_address || seen[o.order_id]) return;
       seen[o.order_id] = true;
-      var copy = Object.assign({}, o);
-      if (delivered[o.order_id]) {
-        copy.status = 'delivered';
-        copy.delivered_at = delivered[o.order_id];
-      }
-      list.push(copy);
+      list.push(LF.withEvents(o));
     });
     return list;
   }
@@ -64,6 +57,11 @@
 
   /* ── list ────────────────────────────────────────────── */
 
+  function riderCenterLink() {
+    if (LF.RIDER_CENTER_URL) return '<a class="link" href="' + esc(LF.RIDER_CENTER_URL) + '" target="_blank" rel="noopener">라이더센터</a>';
+    return '<button type="button" class="link link-btn" data-center>라이더센터</button>';
+  }
+
   function renderList() {
     titleEl.textContent = '배달 목록';
     document.title = 'Lieferoo 라이더 · 배달 목록';
@@ -73,13 +71,16 @@
     orders.forEach(function (o) { (o.status === 'delivered' ? groups.delivered : groups.delivering).push(o); });
     var shown = groups[state.tab];
 
-    var html = '';
+    var html = '<div class="pad pad-tight"><div class="notice" role="note">' +
+      '<p class="notice-title">공지 · 12월 7일 10:00</p>' +
+      '<p>12월 8일 10:00부터 영어 앱 주문의 주문 상세가 바뀝니다. 공동현관 비밀번호 → 건물명 · 도로명 · 동/호 → 건물 찾는 단서 → 요청사항 순서로 한 화면에 보입니다. 고객이 직접 쓴 메모는 원문 그대로 표시됩니다.</p>' +
+      '<p>문의: ' + riderCenterLink() + '</p></div>';
     if (state.linkError) {
-      html += '<div class="pad"><div class="notice notice-warn" role="alert"><p class="notice-title">주문 링크를 읽을 수 없습니다</p>' +
-        '<p>링크가 잘렸거나 바뀌었습니다. 고객 화면에서 링크를 다시 복사해 주세요.</p></div></div>';
+      html += '<div class="notice notice-warn" role="alert"><p class="notice-title">주문 링크를 읽을 수 없습니다</p>' +
+        '<p>링크가 잘렸거나 바뀌었습니다. 고객 화면에서 링크를 다시 복사해 주세요.</p></div>';
       state.linkError = false;
     }
-    html += '<div class="tabs" role="tablist">' +
+    html += '</div><div class="tabs" role="tablist">' +
       tab('delivering', '배달 중', groups.delivering.length) +
       tab('delivered', '배달 완료', groups.delivered.length) + '</div>';
 
@@ -93,7 +94,7 @@
           '<span class="order-main"><span class="order-title">' + esc(s.title) + '</span>' +
           '<span class="order-unit">' + esc(s.unit) + '</span></span>' +
           '<span class="order-side">' +
-          (o.source === 'web_demo' ? '<span class="badge badge-new">새 주문</span>' : '') +
+          (!o.accepted ? '<span class="badge badge-new">새 주문</span>' : '') +
           (o.app_language === 'en' ? '<span class="badge">영어 앱</span>' : '') +
           '<span class="order-time">' + esc(LF.timeKo(o.ordered_at)) + '</span></span></a></li>';
       });
@@ -109,59 +110,86 @@
       label + ' <span class="tab-count">' + count + '</span></button>';
   }
 
-  /* ── detail ──────────────────────────────────────────── */
+  /* ── detail: 04 (accept) and 05 (delivering) share the same R1 card ── */
 
-  function renderDetail(id) {
+  function renderDetail(id, keepScroll) {
     var order = findOrder(id);
     backBtn.hidden = false;
-    titleEl.textContent = '주문 상세';
-    document.title = 'Lieferoo 라이더 · 주문 상세';
     if (!order) {
+      titleEl.textContent = '주문 상세';
       view.innerHTML = '<div class="state state-error"><p class="state-title">주문을 찾을 수 없습니다</p>' +
         '<p>이 기기에 없는 주문입니다. 고객 화면의 라이더 링크로 열어 주세요.</p>' +
         '<a class="btn btn-secondary" href="#/">배달 목록으로</a></div>';
       return;
     }
     var done = order.status === 'delivered';
+    var title = done ? '배달 완료' : order.accepted ? '배달 중' : '주문 수락';
+    titleEl.textContent = title;
+    document.title = 'Lieferoo 라이더 · ' + title;
+
     var html = '<div class="rider-detail">' + LF.riderCard(order) + '</div>';
-    html += '<div class="actions actions-rider">' +
-      '<button type="button" class="btn btn-secondary" id="call">전화</button>' +
-      '<button type="button" class="btn btn-secondary" id="nav">길찾기</button>';
-    var markedHere = !!LF.deliveredMap()[order.order_id];
-    if (!done) html += '<button type="button" class="btn btn-primary" id="complete">배달 완료</button>';
-    else if (markedHere) html += '<button type="button" class="btn btn-text" id="undo">배달 중으로 되돌리기</button>';
-    else html += '<span class="btn btn-text btn-static">완료된 배달</span>';
+    html += '<div class="actions">';
+    if (!order.accepted) {
+      html += '<button type="button" class="btn btn-primary" id="accept">주문 수락</button>';
+    } else if (!done) {
+      var value = order.confirmation ? order.confirmation.value : '';
+      if (order.confirmation) {
+        html += '<p class="confirm-state" role="status">' +
+          (value === 'got_it' ? '확인했어요' : '정보가 불명확해요') + ' · ' + esc(LF.timeKo(order.confirmation.timestamp)) + ' 기록됨</p>';
+      }
+      html += '<div class="confirm-row">' +
+        '<button type="button" class="btn btn-confirm" data-confirm="got_it" aria-pressed="' + (value === 'got_it') + '">확인했어요</button>' +
+        '<button type="button" class="btn btn-confirm" data-confirm="info_unclear" aria-pressed="' + (value === 'info_unclear') + '">정보가 불명확해요</button></div>' +
+        '<div class="actions-rider">' +
+        '<button type="button" class="btn btn-secondary" id="call">전화</button>' +
+        '<button type="button" class="btn btn-secondary" id="nav">길찾기</button>' +
+        '<button type="button" class="btn btn-primary" id="complete">배달 완료</button></div>';
+    } else {
+      html += '<p class="confirm-state">완료된 배달입니다' + (order.delivered_at ? ' · ' + esc(LF.timeKo(order.delivered_at)) : '') + '</p>';
+    }
     html += '</div>';
     view.innerHTML = html;
-    window.scrollTo(0, 0);
+    if (!keepScroll) window.scrollTo(0, 0);
 
-    document.getElementById('call').addEventListener('click', function () {
+    var accept = document.getElementById('accept');
+    if (accept) accept.addEventListener('click', function () {
+      LF.logEvent('order_accepted', { order_id: order.order_id, timestamp: LF.kstIso(new Date()) });
+      toast('주문을 수락했습니다.');
+      renderDetail(order.order_id);
+    });
+    Array.prototype.forEach.call(view.querySelectorAll('[data-confirm]'), function (btn) {
+      btn.addEventListener('click', function () {
+        var picked = btn.getAttribute('data-confirm');
+        LF.logEvent('rider_confirmation', { order_id: order.order_id, value: picked, timestamp: LF.kstIso(new Date()) });
+        toast(picked === 'got_it' ? '확인했어요로 기록했습니다.' : '정보가 불명확해요로 기록했습니다.');
+        renderDetail(order.order_id, true);
+      });
+    });
+    var call = document.getElementById('call');
+    if (call) call.addEventListener('click', function () {
       var number = order.customer && order.customer.safe_number ? order.customer.safe_number : '';
       toast('데모 화면입니다. 안심번호 ' + number + ' 는 가상 번호라 연결하지 않습니다.');
     });
-    document.getElementById('nav').addEventListener('click', function () {
+    var nav = document.getElementById('nav');
+    if (nav) nav.addEventListener('click', function () {
       toast('데모 화면입니다. 지도 연동은 범위 밖이며 좌표는 가상 값입니다.');
     });
-    if (done && markedHere) {
-      document.getElementById('undo').addEventListener('click', function () {
-        LF.setDelivered(order.order_id, null);
-        state.tab = 'delivering';
-        toast('배달 중으로 되돌렸습니다.');
-        renderDetail(order.order_id);
-      });
-    } else if (!done) {
-      document.getElementById('complete').addEventListener('click', function () {
-        LF.setDelivered(order.order_id, LF.kstIso(new Date()));
-        state.tab = 'delivered';
-        toast('배달 완료로 바꿨습니다.');
-        renderDetail(order.order_id);
-      });
-    }
+    var complete = document.getElementById('complete');
+    if (complete) complete.addEventListener('click', function () {
+      LF.logEvent('delivered', { order_id: order.order_id, timestamp: LF.kstIso(new Date()) });
+      state.tab = 'delivered';
+      toast('배달 완료로 바꿨습니다.');
+      renderDetail(order.order_id);
+    });
   }
 
   /* ── events ──────────────────────────────────────────── */
 
   view.addEventListener('click', function (e) {
+    if (e.target.hasAttribute && e.target.hasAttribute('data-center')) {
+      toast('라이더센터 링크는 공지 게시 때 연결됩니다.');
+      return;
+    }
     var t = e.target.closest ? e.target.closest('.tab') : null;
     if (!t) return;
     state.tab = t.getAttribute('data-tab');

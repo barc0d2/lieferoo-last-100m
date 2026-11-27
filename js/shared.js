@@ -1,11 +1,14 @@
-/* Shared data, rules and the rider card used by both screens. */
+/* Shared data, rules, event log and the rider card (R1 layout) used by both screens. */
 (function (global) {
   'use strict';
 
-  var KEY_ORDERS = 'lieferoo.orders.v1';
-  var KEY_DELIVERED = 'lieferoo.delivered.v1';
+  var KEY_ORDERS = 'lieferoo.orders.v2';
+  var KEY_EVENTS = 'lieferoo.events.v1';
   var MAX_SAVED_ORDERS = 30;
   var MAX_NOTE = 200;
+
+  var HELP_CENTER_URL = '';
+  var RIDER_CENTER_URL = '';
 
   var PRESETS = {
     LEAVE_AT_DOOR_NO_RING: { en: "Leave at door, don't ring", ko: '문 앞에 두고 벨은 누르지 말아주세요' },
@@ -15,20 +18,17 @@
   };
 
   var ENTRY = {
-    GATE_CODE: { en: 'There is a door code', ko: '공동현관 비밀번호' },
-    CALL_UNIT: { en: 'Call my unit on the lobby panel', ko: '공동현관에서 세대 호출 (호수 + 호출 버튼)' },
-    GUARD: { en: 'A security guard or front desk lets you in', ko: '경비실 · 안내데스크에 호수를 말하고 출입' },
-    OPEN: { en: 'The entrance is open', ko: '출입문 열려 있음 (비밀번호 없음)' }
+    door_code: { en: 'There is a door code', ko: '공동현관 비밀번호' },
+    no_code: { en: 'No code, the entrance is open', ko: '비밀번호 없음 · 출입문 열려 있음' },
+    call_at_gate: { en: 'Call me at the gate', ko: '공동현관에서 전화 주세요' },
+    security_desk: { en: 'Ask at the security desk', ko: '경비실 · 안내데스크에 호수를 말하고 출입' }
   };
 
-  var CLUES = {
-    BACK_BUILDING: { en: "It's the building at the back", ko: '뒤쪽 건물입니다' },
-    UNDERGROUND_ONLY: { en: 'Motorbikes must use the underground entrance', ko: '오토바이 지상 진입 불가 · 지하주차장으로 진입' },
-    OUTSIDE_STAIRS: { en: 'Use the outside stairs', ko: '건물 바깥 계단으로 올라오세요' },
-    NO_SIGN: { en: 'The building has no sign', ko: '건물 간판이 없습니다' },
-    NOT_WITH_GUARD: { en: "Don't leave it with the security guard", ko: '경비실에 맡기지 마세요' },
-    MEET_LOBBY: { en: "I'll come down to the lobby", ko: '1층 로비에서 전달 (고객이 내려옵니다)' },
-    KNOCK: { en: 'Please knock instead of calling', ko: '전화 대신 문을 두드려 주세요' }
+  var LANDMARKS = {
+    first_left_of_main_gate: { en: 'First building on the left of the main gate', ko: '정문 왼쪽 첫 번째 건물' },
+    near_main_gate: { en: 'Near the main gate', ko: '정문 근처' },
+    next_to_convenience_store: { en: 'Next to a convenience store', ko: '편의점 옆' },
+    no_sign: { en: 'No sign on the building', ko: '간판 없음' }
   };
 
   var BUILDING_TYPES = {
@@ -48,6 +48,10 @@
   ];
   var DEMO_FEE = 3000;
 
+  function has(map, key) {
+    return Object.prototype.hasOwnProperty.call(map, key);
+  }
+
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -65,7 +69,7 @@
     } catch (e) {
       /* private mode or broken value: fall through to memory */
     }
-    return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : fallback;
+    return has(memory, key) ? memory[key] : fallback;
   }
 
   function write(key, value) {
@@ -88,15 +92,36 @@
     write(KEY_ORDERS, list.slice(0, MAX_SAVED_ORDERS));
   }
 
-  function deliveredMap() {
-    var map = read(KEY_DELIVERED, {});
+  /* ── event log: one list per order ID ────────────────── */
+
+  function allEvents() {
+    var map = read(KEY_EVENTS, {});
     return map && typeof map === 'object' ? map : {};
   }
 
-  function setDelivered(orderId, at) {
-    var map = deliveredMap();
-    if (at) map[orderId] = at; else delete map[orderId];
-    write(KEY_DELIVERED, map);
+  function orderEvents(orderId) {
+    var list = allEvents()[orderId];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function logEvent(name, payload) {
+    var map = allEvents();
+    var entry = { event: name };
+    Object.keys(payload).forEach(function (k) { entry[k] = payload[k]; });
+    var list = Array.isArray(map[entry.order_id]) ? map[entry.order_id] : [];
+    list.push(entry);
+    map[entry.order_id] = list;
+    write(KEY_EVENTS, map);
+    if (global.console && global.console.info) global.console.info(name, JSON.stringify(payload));
+    return entry;
+  }
+
+  function lastEvent(orderId, name, value) {
+    var list = orderEvents(orderId);
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i].event === name && (value === undefined || list[i].value === value)) return list[i];
+    }
+    return null;
   }
 
   /* ── data ────────────────────────────────────────────── */
@@ -194,30 +219,29 @@
 
   /* ── labels ──────────────────────────────────────────── */
 
-  function subBuildingEn(sub) {
-    var core = String(sub || '').replace(/동$/, '');
-    return 'Bldg ' + core;
+  function subCore(sub) {
+    return String(sub || '').replace(/동$/, '');
   }
 
-  function floorEn(floor) {
-    if (!floor) return '';
-    if (floor === 'B1') return 'Basement (B1)';
-    if (floor === 'RF') return 'Rooftop';
-    return floor + 'F';
+  function subBuildingOptions(address) {
+    return (address.sub_buildings || []).map(subCore);
   }
 
-  function floorKo(floor) {
-    if (!floor) return '';
-    if (floor === 'B1') return '지하 1층';
-    if (floor === 'RF') return '옥탑';
-    return floor + '층';
+  function subBuildingEn(core) {
+    return core ? 'Bldg ' + core : '';
   }
 
-  function floorOptions() {
-    var out = ['B1'];
-    for (var i = 1; i <= 40; i++) out.push(String(i));
-    out.push('RF');
-    return out;
+  function subBuildingKo(core) {
+    return core ? core + '동' : '';
+  }
+
+  function unitKo(unit) {
+    return unit ? unit + '호' : '';
+  }
+
+  function entryKo(method, code) {
+    if (!method || !has(ENTRY, method)) return '';
+    return ENTRY[method].ko + (method === 'door_code' && code ? ' ' + code : '');
   }
 
   /* ── input rules (form and shared link use the same rules) ── */
@@ -227,40 +251,36 @@
     var errors = {};
     var input = {};
 
-    input.address_type = raw.address_type === 'jibun' ? 'jibun' : 'road';
-
-    var subs = address.sub_buildings || [];
+    var subs = subBuildingOptions(address);
     input.sub_building = null;
     if (subs.length) {
       if (subs.indexOf(raw.sub_building) !== -1) input.sub_building = raw.sub_building;
-      else errors.sub_building = 'Choose your building. This address has ' + subs.length + ' buildings.';
+      else errors.sub_building = 'Choose your building (동). This address has ' + subs.length + ' buildings.';
     }
 
-    var unit = String(raw.unit == null ? '' : raw.unit).trim();
-    input.unit = unit;
+    var unit = String(raw.unit_number == null ? '' : raw.unit_number).trim();
+    input.unit_number = unit;
     if (!unit) {
-      if (address.building_type !== 'house') errors.unit = 'Enter your unit or room number.';
+      if (address.building_type !== 'house') errors.unit_number = 'Enter your unit number (호).';
     } else if (!/^[A-Za-z0-9-]{1,10}$/.test(unit)) {
-      errors.unit = 'Use letters, numbers and hyphens only. Example: 1203 or B01.';
+      errors.unit_number = 'Use letters, numbers and hyphens only. Example: 1203 or B01.';
     }
 
-    input.floor = floorOptions().indexOf(String(raw.floor)) !== -1 ? String(raw.floor) : '';
-
-    input.preset = Object.prototype.hasOwnProperty.call(PRESETS, raw.preset) ? raw.preset : null;
-
-    input.entry_method = Object.prototype.hasOwnProperty.call(ENTRY, raw.entry_method) ? raw.entry_method : null;
-    input.entry_code = '';
-    if (input.entry_method === 'GATE_CODE') {
-      var code = String(raw.entry_code == null ? '' : raw.entry_code).replace(/\s+/g, '');
-      input.entry_code = code;
-      if (!code) errors.entry_code = 'Enter the door code, or choose another option.';
-      else if (!/^[0-9#*]{3,10}$/.test(code)) errors.entry_code = 'Use 3 to 10 digits, # and * only. Example: 4826#.';
+    input.entry_method = has(ENTRY, raw.entry_method) ? raw.entry_method : null;
+    input.door_code = '';
+    if (input.entry_method === 'door_code') {
+      var code = String(raw.door_code == null ? '' : raw.door_code).replace(/\s+/g, '');
+      input.door_code = code;
+      if (!code) errors.door_code = 'Enter the door code, or choose another option.';
+      else if (!/^[0-9A-Za-z#*]{2,12}$/.test(code)) errors.door_code = 'Use 2 to 12 numbers, letters, # and * only. Example: 4826#.';
     }
 
-    input.clues = [];
-    (Array.isArray(raw.clues) ? raw.clues : []).forEach(function (c) {
-      if (Object.prototype.hasOwnProperty.call(CLUES, c) && input.clues.indexOf(c) === -1) input.clues.push(c);
+    input.landmark_tags = [];
+    (Array.isArray(raw.landmark_tags) ? raw.landmark_tags : []).forEach(function (t) {
+      if (has(LANDMARKS, t) && input.landmark_tags.indexOf(t) === -1) input.landmark_tags.push(t);
     });
+
+    input.preset = has(PRESETS, raw.preset) ? raw.preset : null;
 
     var text = String(raw.text == null ? '' : raw.text).trim();
     input.text = text;
@@ -290,9 +310,22 @@
   function detailText(input) {
     var parts = [];
     if (input.sub_building) parts.push(subBuildingEn(input.sub_building));
-    if (input.unit) parts.push('Unit ' + input.unit);
-    if (input.floor) parts.push(floorEn(input.floor));
+    if (input.unit_number) parts.push('Unit ' + input.unit_number);
     return parts.join(', ');
+  }
+
+  /* Korean values the rider sees, stored under the same order ID as the original note. */
+  function riderDisplayKo(input, address) {
+    return {
+      building_name: address.building_name_ko,
+      road_address: address.road_address_ko,
+      jibun_address: address.jibun_address_ko,
+      sub_building: subBuildingKo(input.sub_building),
+      unit_number: unitKo(input.unit_number),
+      entry: entryKo(input.entry_method, input.door_code),
+      landmark_tags: input.landmark_tags.map(function (t) { return LANDMARKS[t].ko; }),
+      preset: input.preset ? PRESETS[input.preset].ko : ''
+    };
   }
 
   /* Same shape as B2_sample_orders.json. Added fields are listed in the README (Data changes). */
@@ -309,7 +342,7 @@
       customer: { customer_id: 'CU-DEMO', display_name: 'Guest', safe_number: '0504-0000-0000' },
       delivery_address: {
         address_id: address.address_id,
-        address_type: input.address_type,
+        address_type: 'road',
         building_name_ko: address.building_name_ko,
         building_name_en: address.building_name_en,
         road_address_ko: address.road_address_ko,
@@ -320,17 +353,14 @@
         location: address.location,
         building_type: address.building_type,
         sub_building: input.sub_building,
-        unit: input.unit,
-        floor: input.floor || null
-      },
-      rider_request: {
-        preset: input.preset,
-        text: input.text,
+        unit_number: input.unit_number,
         entry_method: input.entry_method,
-        entry_code: input.entry_code,
-        clues: input.clues
+        door_code: input.door_code,
+        landmark_tags: input.landmark_tags
       },
+      rider_request: { preset: input.preset, text: input.text },
       store_request: { text: '', no_cutlery: false },
+      rider_display_ko: riderDisplayKo(input, address),
       items: DEMO_ITEMS,
       subtotal_krw: subtotal,
       delivery_fee_krw: DEMO_FEE,
@@ -339,6 +369,21 @@
       rider: { rider_id: 'RD-DEMO', name_masked: '데모 라이더' },
       source: 'web_demo'
     };
+  }
+
+  /* Order with the rider's events applied: accepted, confirmation, delivered. */
+  function withEvents(order) {
+    var copy = Object.assign({}, order);
+    var delivered = lastEvent(order.order_id, 'delivered');
+    if (delivered) {
+      copy.status = 'delivered';
+      copy.delivered_at = delivered.timestamp;
+    }
+    copy.accepted = order.source !== 'web_demo' || !!lastEvent(order.order_id, 'order_accepted') || !!delivered;
+    copy.confirmation = lastEvent(order.order_id, 'rider_confirmation');
+    copy.got_it = lastEvent(order.order_id, 'rider_confirmation', 'got_it');
+    copy.delivered_here = !!delivered;
+    return copy;
   }
 
   /* ── share link: only what the customer entered travels in the link ── */
@@ -357,8 +402,8 @@
     var d = order.delivery_address;
     var r = order.rider_request;
     return toBase64Url(JSON.stringify({
-      v: 1, i: order.order_id, t: order.ordered_at, a: d.address_id, y: d.address_type,
-      b: d.sub_building, u: d.unit, f: d.floor, p: r.preset, m: r.entry_method, c: r.entry_code, k: r.clues, x: r.text
+      v: 2, i: order.order_id, t: order.ordered_at, a: d.address_id,
+      b: d.sub_building, u: d.unit_number, m: d.entry_method, c: d.door_code, k: d.landmark_tags, p: r.preset, x: r.text
     }));
   }
 
@@ -370,20 +415,19 @@
     } catch (e) {
       return null;
     }
-    if (!p || p.v !== 1 || !/^WEB-\d{8}-[0-9A-Z]{4}$/.test(String(p.i))) return null;
+    if (!p || p.v !== 2 || !/^WEB-\d{8}-[0-9A-Z]{4}$/.test(String(p.i))) return null;
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$/.test(String(p.t))) return null;
     var address = null;
     for (var i = 0; i < addresses.length; i++) if (addresses[i].address_id === p.a) address = addresses[i];
     if (!address) return null;
     var checked = cleanInput({
-      address_type: p.y, sub_building: p.b, unit: p.u, floor: p.f, preset: p.p,
-      entry_method: p.m, entry_code: p.c, clues: p.k, text: p.x
+      sub_building: p.b, unit_number: p.u, entry_method: p.m, door_code: p.c, landmark_tags: p.k, preset: p.p, text: p.x
     }, address);
     if (!checked.ok) return null;
     return buildOrder(checked.input, address, p.i, p.t);
   }
 
-  /* ── rider card (Korean) ─────────────────────────────── */
+  /* ── rider card, R1 layout (Korean): door code → building · road · 동/호 → landmarks → request + original note ── */
 
   function findCodes(text) {
     var found = String(text || '').match(/[#*]\s?\d{3,6}[#*]?|\d{3,6}\s?[#*]/g) || [];
@@ -391,7 +435,7 @@
   }
 
   function isStructured(order) {
-    return Object.prototype.hasOwnProperty.call(order.delivery_address, 'unit');
+    return has(order.delivery_address, 'unit_number');
   }
 
   function timeKo(iso) {
@@ -399,88 +443,90 @@
     return m ? m[1] + ':' + m[2] : '';
   }
 
+  /* options.compact: no order info block · options.draft: customer preview while typing (empty and error states) */
   function riderCard(order, options) {
     options = options || {};
     var d = order.delivery_address;
     var r = order.rider_request || {};
     var structured = isStructured(order);
-    var jibun = d.address_type === 'jibun';
-    var mainAddress = jibun ? d.jibun_address_ko : d.road_address_ko;
-    var otherAddress = jibun ? d.road_address_ko : d.jibun_address_ko;
     var html = '';
 
+    if (options.draft && options.draft.empty) {
+      return '<div class="r-state"><p class="r-state-title">아직 입력한 정보가 없습니다</p>' +
+        '<p lang="en">Nothing to show yet. Fill in the fields above and your rider’s screen appears here.</p></div>';
+    }
+    if (options.draft && options.draft.unitMissing) {
+      html += '<div class="r-state r-state-error" role="alert"><p class="r-state-title">호수가 없습니다</p>' +
+        '<p lang="en">The unit number is missing. Your rider can’t find your door without it.</p></div>';
+    }
+
+    html += '<section class="r-code" aria-label="출입">';
+    if (structured) {
+      if (d.entry_method === 'door_code') {
+        html += '<p class="r-code-label">공동현관 비밀번호</p><p class="r-code-value">' + esc(d.door_code) + '</p>';
+      } else if (d.entry_method && has(ENTRY, d.entry_method)) {
+        html += '<p class="r-code-label">출입 방법</p><p class="r-code-text">' + esc(ENTRY[d.entry_method].ko) + '</p>';
+      } else {
+        html += '<p class="r-code-label">공동현관 비밀번호</p><p class="r-code-text r-code-none">고객이 입력하지 않았습니다</p>';
+      }
+    } else {
+      var codes = findCodes(r.text);
+      html += '<p class="r-code-label">공동현관 비밀번호</p>';
+      if (codes.length) {
+        html += '<p class="r-code-value">' + codes.map(esc).join(' ') + '</p>' +
+          '<p class="r-code-hint">고객 메모에서 찾은 번호입니다. 아래 원문을 함께 확인하세요.</p>';
+      } else {
+        html += '<p class="r-code-text r-code-none">입력된 번호가 없습니다. 아래 고객 메모를 확인하세요.</p>';
+      }
+    }
+    html += '</section>';
+
     var badges = '';
-    if (order.source === 'web_demo') badges += '<span class="badge badge-new">새 주문</span>';
-    if (order.status === 'delivered') badges += '<span class="badge badge-done">배달 완료</span>';
-    else badges += '<span class="badge badge-live">배달 중</span>';
-    if (order.app_language === 'en') badges += '<span class="badge">영어 앱 주문</span>';
+    if (!options.draft) {
+      if (order.source === 'web_demo' && !order.accepted) badges += '<span class="badge badge-new">새 주문</span>';
+      if (order.status === 'delivered') badges += '<span class="badge badge-done">배달 완료</span>';
+      else if (order.accepted !== false) badges += '<span class="badge badge-live">배달 중</span>';
+      if (order.app_language === 'en') badges += '<span class="badge">영어 앱 주문</span>';
+    }
     if (d.building_type && BUILDING_TYPES[d.building_type]) badges += '<span class="badge">' + esc(BUILDING_TYPES[d.building_type].ko) + '</span>';
 
     html += '<section class="r-top" aria-label="배달 주소">';
-    html += '<div class="badges">' + badges + '</div>';
+    if (badges) html += '<div class="badges">' + badges + '</div>';
     if (d.building_name_ko) {
       html += '<p class="r-building">' + esc(d.building_name_ko) + '</p>';
+      html += '<p class="r-addr"><span class="tag">도로명</span> ' + esc(d.road_address_ko) + '</p>';
     } else {
-      html += '<p class="r-building">' + esc(mainAddress) + '</p>';
-      html += '<p class="r-warn">건물명이 없는 주소입니다. 주소와 참고 사항으로 찾아가세요.</p>';
+      html += '<p class="r-building">' + esc(d.road_address_ko) + '</p>';
+      html += '<p class="r-warn">건물명이 없는 주소입니다. 도로명 주소와 단서로 찾아가세요.</p>';
     }
+    html += '<p class="r-addr-sub"><span class="tag tag-quiet">지번</span> ' + esc(d.jibun_address_ko) + '</p>';
 
     if (structured) {
-      var unitParts = [];
-      if (d.sub_building) unitParts.push(esc(d.sub_building));
-      if (d.unit) unitParts.push(esc(d.unit) + '호');
-      var unitLine = unitParts.join(' ');
-      if (d.floor) unitLine += (unitLine ? ' <span class="r-floor">' : '<span class="r-floor r-floor-only">') + esc(floorKo(d.floor)) + '</span>';
+      var unitLine = [subBuildingKo(d.sub_building), unitKo(d.unit_number)].filter(Boolean).map(esc).join(' ');
       if (unitLine) html += '<p class="r-unit">' + unitLine + '</p>';
     } else if (d.detail) {
       html += '<p class="r-unit r-unit-raw">' + esc(d.detail) + '</p>';
-      html += '<p class="r-hint">상세주소 · 고객이 쓴 그대로</p>';
+      html += '<p class="r-hint">상세주소 · 원문 (번역 안 됨)</p>';
     } else {
       html += '<p class="r-warn">상세주소가 비어 있습니다. 아래 고객 메모를 확인하세요.</p>';
     }
-
-    if (d.building_name_ko) {
-      html += '<p class="r-addr"><span class="tag">' + (jibun ? '지번' : '도로명') + '</span> ' + esc(mainAddress) + '</p>';
-    }
-    html += '<p class="r-addr-sub"><span class="tag tag-quiet">' + (jibun ? '도로명' : '지번') + '</span> ' + esc(otherAddress) + '</p>';
     html += '</section>';
 
-    if (structured) {
-      html += '<section class="r-block"><h2>출입</h2>';
-      if (r.entry_method && ENTRY[r.entry_method]) {
-        html += '<p class="r-line">' + esc(ENTRY[r.entry_method].ko);
-        if (r.entry_method === 'GATE_CODE') html += ' <strong class="code">' + esc(r.entry_code) + '</strong>';
-        html += '</p>';
-      } else {
-        html += '<p class="r-line r-muted">고객이 출입 방법을 고르지 않았습니다.</p>';
-      }
-      html += '</section>';
-    } else {
-      var codes = findCodes(r.text);
-      if (codes.length) {
-        html += '<section class="r-block"><h2>출입 <span class="tag tag-quiet">메모에서 자동 추출</span></h2>';
-        html += '<p class="r-line">번호 ' + codes.map(function (c) { return '<strong class="code">' + esc(c) + '</strong>'; }).join(' ') + '</p>';
-        html += '<p class="r-hint">고객 메모에서 찾은 번호입니다. 원문을 함께 확인하세요.</p></section>';
-      }
-    }
-
-    html += '<section class="r-block"><h2>전달</h2>';
-    if (r.preset && PRESETS[r.preset]) html += '<p class="r-line">' + esc(PRESETS[r.preset].ko) + '</p>';
-    else html += '<p class="r-line r-muted">고객이 전달 방법을 고르지 않았습니다.</p>';
-    html += '</section>';
-
-    if (structured && r.clues && r.clues.length) {
-      html += '<section class="r-block"><h2>참고</h2><ul class="r-clues">';
-      r.clues.forEach(function (c) { if (CLUES[c]) html += '<li>' + esc(CLUES[c].ko) + '</li>'; });
+    var tags = structured && Array.isArray(d.landmark_tags) ? d.landmark_tags.filter(function (t) { return has(LANDMARKS, t); }) : [];
+    if (tags.length) {
+      html += '<section class="r-block"><h2>건물 찾는 단서</h2><ul class="r-tags">';
+      tags.forEach(function (t) { html += '<li>' + esc(LANDMARKS[t].ko) + '</li>'; });
       html += '</ul></section>';
     }
 
+    html += '<section class="r-block"><h2>요청사항</h2>';
+    if (r.preset && PRESETS[r.preset]) html += '<p class="r-line">' + esc(PRESETS[r.preset].ko) + '</p>';
+    else html += '<p class="r-line r-muted">고객이 고른 요청사항이 없습니다.</p>';
     if (r.text) {
-      html += '<section class="r-block"><h2>고객 메모 <span class="tag tag-quiet">고객이 쓴 그대로</span></h2>';
+      html += '<p class="r-memo-label">고객 메모 · 원문 (번역 안 됨)</p>';
       html += '<p class="r-memo">' + esc(r.text) + '</p>';
-      if (structured) html += '<p class="r-hint">번역되지 않은 원문입니다. 위 항목이 우선입니다.</p>';
-      html += '</section>';
     }
+    html += '</section>';
 
     if (!options.compact) {
       html += '<section class="r-block r-meta"><h2>주문 정보</h2><dl>';
@@ -497,44 +543,40 @@
   /* Short Korean line for the rider's order list. */
   function riderSummary(order) {
     var d = order.delivery_address;
-    var title = d.building_name_ko || (d.address_type === 'jibun' ? d.jibun_address_ko : d.road_address_ko);
     var unit;
-    if (isStructured(order)) {
-      var parts = [];
-      if (d.sub_building) parts.push(d.sub_building);
-      if (d.unit) parts.push(d.unit + '호');
-      if (d.floor) parts.push(floorKo(d.floor));
-      unit = parts.join(' ');
-    } else {
-      unit = d.detail || '상세주소 없음';
-    }
-    return { title: title, unit: unit };
+    if (isStructured(order)) unit = [subBuildingKo(d.sub_building), unitKo(d.unit_number)].filter(Boolean).join(' ');
+    else unit = d.detail || '상세주소 없음';
+    return { title: d.building_name_ko || d.road_address_ko, unit: unit };
   }
 
   global.LF = {
     MAX_NOTE: MAX_NOTE,
+    HELP_CENTER_URL: HELP_CENTER_URL,
+    RIDER_CENTER_URL: RIDER_CENTER_URL,
     PRESETS: PRESETS,
     ENTRY: ENTRY,
-    CLUES: CLUES,
+    LANDMARKS: LANDMARKS,
     BUILDING_TYPES: BUILDING_TYPES,
     esc: esc,
     loadData: loadData,
     searchAddresses: searchAddresses,
     similarBuildings: similarBuildings,
+    subBuildingOptions: subBuildingOptions,
     subBuildingEn: subBuildingEn,
-    floorEn: floorEn,
-    floorKo: floorKo,
-    floorOptions: floorOptions,
+    subBuildingKo: subBuildingKo,
+    unitKo: unitKo,
+    entryKo: entryKo,
     cleanInput: cleanInput,
     kstIso: kstIso,
     newOrderId: newOrderId,
     buildOrder: buildOrder,
+    withEvents: withEvents,
     packOrder: packOrder,
     unpackOrder: unpackOrder,
     savedOrders: savedOrders,
     saveOrder: saveOrder,
-    deliveredMap: deliveredMap,
-    setDelivered: setDelivered,
+    logEvent: logEvent,
+    orderEvents: orderEvents,
     findCodes: findCodes,
     riderCard: riderCard,
     riderSummary: riderSummary,
